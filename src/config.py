@@ -41,7 +41,7 @@ GEMINI_MODELS = [
 # QQ SMTP
 SMTP_EMAIL = os.environ.get("SMTP_EMAIL", "")
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
-RECEIVER_EMAIL = os.environ.get("RECEIVER_EMAIL", "")
+RECEIVER_EMAIL = os.environ.get("RECEIVER_EMAIL", "bzhanthresh@gmail.com")
 SMTP_HOST = "smtp.qq.com"
 SMTP_PORT = 465
 
