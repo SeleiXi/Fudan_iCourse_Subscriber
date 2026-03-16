@@ -273,11 +273,12 @@ def _resolve_src(url: str, img_data: bytes | None,
 
 
 class Emailer:
-    """Send course summary emails via QQ SMTP SSL."""
+    """Send course summary emails via configurable SMTP."""
 
     def __init__(self):
         self.host = config.SMTP_HOST
         self.port = config.SMTP_PORT
+        self.use_tls = config.SMTP_USE_TLS
         self.sender = config.SMTP_EMAIL
         self.password = config.SMTP_PASSWORD
         self.receiver = config.RECEIVER_EMAIL
@@ -370,9 +371,17 @@ class Emailer:
         # Retry with exponential backoff
         for attempt in range(3):
             try:
-                with smtplib.SMTP_SSL(self.host, self.port) as server:
-                    server.login(self.sender, self.password)
-                    server.sendmail(self.sender, self.receiver, msg.as_string())
+                if self.use_tls:
+                    with smtplib.SMTP(self.host, self.port) as server:
+                        server.ehlo()
+                        server.starttls()
+                        server.ehlo()
+                        server.login(self.sender, self.password)
+                        server.sendmail(self.sender, self.receiver, msg.as_string())
+                else:
+                    with smtplib.SMTP_SSL(self.host, self.port) as server:
+                        server.login(self.sender, self.password)
+                        server.sendmail(self.sender, self.receiver, msg.as_string())
                 print(f"[Emailer] Sent: {subject}")
                 return True
             except Exception as e:

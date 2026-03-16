@@ -38,12 +38,15 @@ GEMINI_MODELS = [
     "gemini-3-flash-preview"
 ]
 
-# QQ SMTP
+# SMTP
 SMTP_EMAIL = os.environ.get("SMTP_EMAIL", "")
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
 RECEIVER_EMAIL = os.environ.get("RECEIVER_EMAIL", "bzhanthresh@gmail.com")
-SMTP_HOST = "smtp.qq.com"
-SMTP_PORT = 465
+SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.gmail.com")
+SMTP_PORT = int(os.environ.get("SMTP_PORT", "587"))
+SMTP_USE_TLS = os.environ.get("SMTP_USE_TLS", "true").lower() in (
+    "1", "true", "yes", "on"
+)
 
 # Database & Storage
 DATA_DIR = os.environ.get("DATA_DIR", "data")
@@ -60,6 +63,6 @@ SILERO_VAD_PATH = os.environ.get("SILERO_VAD_PATH", "silero_vad.onnx")
 # 监控的课程 ID 列表
 COURSE_IDS = [
     c.strip()
-    for c in os.environ.get("COURSE_IDS", "").split(",")
+    for c in os.environ.get("COURSE_IDS", "110996,107689,108286").split(",")
     if c.strip()
 ]
