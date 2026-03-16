@@ -63,6 +63,6 @@ SILERO_VAD_PATH = os.environ.get("SILERO_VAD_PATH", "silero_vad.onnx")
 # 监控的课程 ID 列表
 COURSE_IDS = [
     c.strip()
-    for c in os.environ.get("COURSE_IDS", "110996,107689,108286").split(",")
+    for c in os.environ.get("COURSE_IDS", "35743,32772,33700").split(",")
     if c.strip()
 ]
