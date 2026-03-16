@@ -79,6 +79,20 @@ SYSTEM_PROMPT = r"""你是一个专业的课程助教。你的任务是根据用
 正确的风格用完整段落讲清楚一件事的来龙去脉，bullet point仅在真正需要并列枚举时符合逻辑地使用，同样，有序列表也只在真正包含顺序关系（例如步骤）时使用。
 请牢记：**只要内容在逻辑上是连贯递进的，就必须写成段落；列表仅用于真正意义上的并列枚举（如对比多个独立选项、罗列参考文献等）。**"""
 
+def build_user_prompt(title: str, content: str) -> str:
+    """Build a course-specific user prompt."""
+    if "高等数学" in title:
+        return (
+            f"以下是课程《{title}》的录音文本。请不要写普通课程总结，"
+            f"而是只聚焦老师最后布置了什么作业。"
+            f"请优先判断课程结尾、下课前、最后几分钟里是否提到了作业、习题、课后题、思考题、提交要求、截止时间、下次课前要做什么。"
+            f"如果提到了，直接输出精炼结果，优先包含：作业内容、题号/页码、提交方式、截止时间、注意事项。"
+            f"如果录音里没有明确作业，就明确写“本节录音中未明确布置作业”，不要猜。"
+            f"格式要求：只允许使用 Markdown；以三级标题 `### 本节作业` 开头；如果还有补充，再用 `### 其他提醒`。\n\n{content}"
+        )
+    return f"以下是课程《{title}》的录音文本，请总结：\n\n{content}"
+
+
 class Summarizer:
     """Course lecture summarizer using ModelScope OpenAI-compatible API."""
 
@@ -108,7 +122,7 @@ class Summarizer:
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {
                     "role": "user",
-                    "content": f"以下是课程《{title}》的录音文本，请总结：\n\n{content}",
+                    "content": build_user_prompt(title, content),
                 },
             ],
             temperature=0.3,
