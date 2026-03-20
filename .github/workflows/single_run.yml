@@ -62,9 +62,9 @@ jobs:
       - name: Fetch database from data branch
         run: |
           mkdir -p data
-          curl -fL -o data/icourse.db.enc.tmp "https://raw.githubusercontent.com/${{ github.repository }}/data/data/icourse.db.enc" || echo "Fetch from data branch failed, falling back."
-          if [ -f data/icourse.db.enc.tmp ]; then
-            mv data/icourse.db.enc.tmp data/icourse.db.enc
+          git fetch origin data --depth=1 2>/dev/null || echo "Fetch from data branch failed, falling back."
+          if git rev-parse origin/data >/dev/null 2>&1; then
+            git show origin/data:data/icourse.db.enc > data/icourse.db.enc
             echo "Successfully loaded latest database from data branch."
           else
             echo "Using fallback database from main branch or starting fresh."
