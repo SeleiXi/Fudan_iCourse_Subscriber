@@ -560,6 +560,7 @@ def sync(db_path: str, parent_page_id: str, notion_token: str) -> None:
         time.sleep(0.15)
 
     replace_page_content(
+        client,
         root_id,
         [
             heading_block(1, ROOT_PAGE_TITLE),
