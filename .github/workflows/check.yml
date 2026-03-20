@@ -2,8 +2,8 @@ name: iCourse Check
 
 on:
   schedule:
-    # Daily at 21:17 Asia/Shanghai (13:17 UTC). Use an odd minute to reduce GitHub cron skips.
-    - cron: "17 13 * * *"
+    # Weekly on Sunday at 21:17 Asia/Shanghai (13:17 UTC).
+    - cron: "17 13 * * 0"
   workflow_dispatch:
 
 permissions:

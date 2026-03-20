@@ -2,6 +2,12 @@ name: Sync Notion
 
 on:
   workflow_dispatch:
+    inputs:
+      reset_database:
+        description: "Archive current Notion DB and recreate it with the latest property order"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -50,6 +56,7 @@ jobs:
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_PARENT_PAGE_ID: ${{ secrets.NOTION_PARENT_PAGE_ID }}
+          NOTION_RESET_DATABASE: ${{ inputs.reset_database }}
         run: |
           if [ -z "$NOTION_TOKEN" ] || [ -z "$NOTION_PARENT_PAGE_ID" ]; then
             echo "::error::Missing Notion secrets."

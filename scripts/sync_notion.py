@@ -48,13 +48,6 @@ def rich_text(text: str) -> list[dict[str, Any]]:
     return items or [{"type": "text", "text": {"content": ""}}]
 
 
-def plain_title(page_obj: dict[str, Any]) -> str:
-    props = page_obj.get("properties", {})
-    title = props.get("title") or props.get("Name") or {}
-    items = title.get("title", []) if isinstance(title, dict) else []
-    return "".join(part.get("plain_text", "") for part in items)
-
-
 def paragraph_block(text: str) -> dict[str, Any]:
     return {"object": "block", "type": "paragraph", "paragraph": {"rich_text": rich_text(text)}}
 
@@ -167,14 +160,6 @@ class NotionClient:
             return resp.json()
         raise RuntimeError(f"Notion request failed after retries: {method} {path}")
 
-    def search_pages(self, query: str) -> list[dict[str, Any]]:
-        data = self.request(
-            "POST",
-            "/search",
-            json_body={"query": query, "filter": {"property": "object", "value": "page"}},
-        )
-        return data.get("results", [])
-
     def create_page(self, parent_page_id: str, title: str, children: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {
             "parent": {"type": "page_id", "page_id": parent_page_id},
@@ -200,22 +185,6 @@ class NotionClient:
                 "properties": properties,
             },
         )
-
-    def query_database(self, database_id: str, filter_body: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        results: list[dict[str, Any]] = []
-        cursor = None
-        while True:
-            body: dict[str, Any] = {"page_size": 100}
-            if filter_body:
-                body["filter"] = filter_body
-            if cursor:
-                body["start_cursor"] = cursor
-            data = self.request("POST", f"/databases/{database_id}/query", json_body=body)
-            results.extend(data.get("results", []))
-            if not data.get("has_more"):
-                break
-            cursor = data.get("next_cursor")
-        return results
 
     def create_database_page(self, database_id: str, properties: dict[str, Any]) -> dict[str, Any]:
         return self.request("POST", "/pages", json_body={"parent": {"database_id": database_id}, "properties": properties})
@@ -357,57 +326,61 @@ def replace_page_content(client: NotionClient, page_id: str, blocks: list[dict[s
         client.append_children(page_id, blocks)
 
 
-def ensure_root_and_db(client: NotionClient, state: SyncState, parent_page_id: str) -> tuple[str, str, str]:
+def database_properties() -> dict[str, Any]:
+    return {
+        "Name": {"title": {}},
+        "Transcript Page": {"url": {}},
+        "Summary Page": {"url": {}},
+        "Lecture Page": {"url": {}},
+        "Course Page": {"url": {}},
+        "Course": {"rich_text": {}},
+        "Lecture": {"rich_text": {}},
+        "Date": {"rich_text": {}},
+        "Course ID": {"rich_text": {}},
+        "Sub ID": {"rich_text": {}},
+        "Teacher": {"rich_text": {}},
+        "Status": {
+            "select": {
+                "options": [
+                    {"name": "pending", "color": "yellow"},
+                    {"name": "processed", "color": "blue"},
+                    {"name": "emailed", "color": "green"},
+                    {"name": "error", "color": "red"},
+                ]
+            }
+        },
+        "Summary Model": {"rich_text": {}},
+        "Processed At": {"rich_text": {}},
+        "Emailed At": {"rich_text": {}},
+        "Error Stage": {"rich_text": {}},
+        "Error Msg": {"rich_text": {}},
+        "Summary Chars": {"number": {}},
+        "Transcript Chars": {"number": {}},
+    }
+
+
+def ensure_root_and_db(client: NotionClient, state: SyncState, parent_page_id: str, *, force_reset_database: bool = False) -> tuple[str, str, str]:
     root_id = state.get_map("root_page", "default")
-    root_url = ""
     if root_id:
-        root = client.update_page_properties(
+        client.update_page_properties(
             root_id,
             {"title": {"title": [{"type": "text", "text": {"content": ROOT_PAGE_TITLE}}]}},
         )
-        root_url = root["url"]
     else:
         root = client.create_page(parent_page_id, ROOT_PAGE_TITLE, [paragraph_block("iCourse 自动同步根页面。")])
         root_id = root["id"]
-        root_url = root["url"]
         state.set_map("root_page", "default", root_id)
 
     db_id = state.get_map("database", "default")
+    if force_reset_database and db_id:
+        try:
+            client.archive_block(db_id)
+        except Exception as exc:  # noqa: BLE001
+            print(f"warning: failed to archive old notion database {db_id}: {exc}", file=sys.stderr)
+        db_id = None
+
     if not db_id:
-        db = client.create_database(
-            root_id,
-            DATABASE_TITLE,
-            {
-                "Name": {"title": {}},
-                "Course": {"rich_text": {}},
-                "Lecture": {"rich_text": {}},
-                "Date": {"rich_text": {}},
-                "Course ID": {"rich_text": {}},
-                "Sub ID": {"rich_text": {}},
-                "Teacher": {"rich_text": {}},
-                "Status": {
-                    "select": {
-                        "options": [
-                            {"name": "pending", "color": "yellow"},
-                            {"name": "processed", "color": "blue"},
-                            {"name": "emailed", "color": "green"},
-                            {"name": "error", "color": "red"},
-                        ]
-                    }
-                },
-                "Summary Model": {"rich_text": {}},
-                "Processed At": {"rich_text": {}},
-                "Emailed At": {"rich_text": {}},
-                "Error Stage": {"rich_text": {}},
-                "Error Msg": {"rich_text": {}},
-                "Lecture Page": {"url": {}},
-                "Summary Page": {"url": {}},
-                "Transcript Page": {"url": {}},
-                "Course Page": {"url": {}},
-                "Summary Chars": {"number": {}},
-                "Transcript Chars": {"number": {}},
-            },
-        )
+        db = client.create_database(root_id, DATABASE_TITLE, database_properties())
         db_id = db["id"]
         state.set_map("database", "default", db_id)
 
@@ -434,6 +407,10 @@ def row_properties(lec: Lecture, urls: dict[str, str]) -> dict[str, Any]:
     title = f"{lec.course_title}｜{lec.sub_title or lec.sub_id}"
     return {
         "Name": {"title": [{"type": "text", "text": {"content": title[:200]}}]},
+        "Transcript Page": {"url": urls["transcript_page"]},
+        "Summary Page": {"url": urls["summary_page"]},
+        "Lecture Page": {"url": urls["lecture_page"]},
+        "Course Page": {"url": urls["course_page"]},
         "Course": {"rich_text": rich_text(lec.course_title[:2000])},
         "Lecture": {"rich_text": rich_text((lec.sub_title or "")[:2000])},
         "Date": {"rich_text": rich_text((lec.date or "")[:2000])},
@@ -446,10 +423,6 @@ def row_properties(lec: Lecture, urls: dict[str, str]) -> dict[str, Any]:
         "Emailed At": {"rich_text": rich_text((lec.emailed_at or "")[:2000])},
         "Error Stage": {"rich_text": rich_text((lec.error_stage or "")[:2000])},
         "Error Msg": {"rich_text": rich_text((lec.error_msg or "")[:2000])},
-        "Course Page": {"url": urls["course_page"]},
-        "Lecture Page": {"url": urls["lecture_page"]},
-        "Summary Page": {"url": urls["summary_page"]},
-        "Transcript Page": {"url": urls["transcript_page"]},
         "Summary Chars": {"number": len(lec.summary or "")},
         "Transcript Chars": {"number": len(lec.transcript or "")},
     }
@@ -474,56 +447,82 @@ def sync(db_path: str, parent_page_id: str, notion_token: str) -> None:
     conn = sqlite3.connect(db_path)
     state = SyncState(conn)
     client = NotionClient(notion_token)
+    force_reset_database = os.getenv("NOTION_RESET_DATABASE", "").lower() in {"1", "true", "yes", "on"}
 
-    root_id, db_id, courses_page_id = ensure_root_and_db(client, state, parent_page_id)
+    root_id, db_id, courses_page_id = ensure_root_and_db(
+        client, state, parent_page_id, force_reset_database=force_reset_database
+    )
     lectures = select_lectures(conn)
     current_sub_ids = {lec.sub_id for lec in lectures}
     archived = archive_stale_lectures(client, state, current_sub_ids)
 
     created = updated = 0
-
+    lectures_by_course: dict[str, list[Lecture]] = {}
+    course_meta: dict[str, tuple[str, str]] = {}
     for lec in lectures:
-        course_title = lec.course_title or lec.course_id
-        lecture_title = lec.sub_title or lec.sub_id
+        lectures_by_course.setdefault(lec.course_id, []).append(lec)
+        course_meta[lec.course_id] = (lec.course_title or lec.course_id, lec.teacher or "")
 
+    for course_id, (course_title, teacher) in course_meta.items():
         course_page_id, course_page_url = ensure_child_page(
             client,
             state,
             "course_page",
-            lec.course_id,
+            course_id,
             courses_page_id,
             course_title,
             [
                 heading_block(1, course_title),
-                paragraph_block(f"Course ID: {lec.course_id}"),
-                paragraph_block(f"Teacher: {lec.teacher or '(unknown)'}"),
-                paragraph_block("该课程的具体 lecture / summary / transcript 子页面由自动同步脚本维护。"),
+                paragraph_block(f"Course ID: {course_id}"),
+                paragraph_block(f"Teacher: {teacher or '(unknown)'}"),
+                paragraph_block("该课程的具体 lecture / summary / transcript / total_summary 子页面由自动同步脚本维护。"),
+            ],
+        )
+        total_summary_page_id, total_summary_page_url = ensure_child_page(
+            client,
+            state,
+            "course_total_summary_page",
+            course_id,
+            course_page_id,
+            "total_summary",
+        )
+        summary_blocks: list[dict[str, Any]] = [heading_block(1, f"{course_title} total_summary")]
+        if lectures_by_course.get(course_id):
+            for course_lecture in lectures_by_course[course_id]:
+                lecture_title = course_lecture.sub_title or course_lecture.sub_id
+                summary_blocks.append(heading_block(2, lecture_title))
+                if course_lecture.date:
+                    summary_blocks.append(paragraph_block(f"Date: {course_lecture.date}"))
+                summary_blocks.extend(markdown_to_blocks(course_lecture.summary or "(empty)"))
+        else:
+            summary_blocks.append(paragraph_block("(empty)"))
+        replace_page_content(client, total_summary_page_id, summary_blocks)
+        replace_page_content(
+            client,
+            course_page_id,
+            [
+                heading_block(1, course_title),
+                paragraph_block(f"Course ID: {course_id}"),
+                paragraph_block(f"Teacher: {teacher or '(unknown)'}"),
+                paragraph_block(f"Total summary page: {total_summary_page_url}"),
+                paragraph_block("该课程的具体 lecture / summary / transcript / total_summary 子页面由自动同步脚本维护。"),
             ],
         )
 
+    for lec in lectures:
+        course_title = lec.course_title or lec.course_id
+        lecture_title = lec.sub_title or lec.sub_id
+        course_page_id = state.get_map("course_page", lec.course_id)
+        course_page_url = f"https://www.notion.so/{course_page_id.replace('-', '')}" if course_page_id else ""
+
         lecture_page_id, lecture_page_url = ensure_child_page(
-            client,
-            state,
-            "lecture_page",
-            lec.sub_id,
-            course_page_id,
-            lecture_title,
+            client, state, "lecture_page", lec.sub_id, course_page_id, lecture_title
         )
         summary_page_id, summary_page_url = ensure_child_page(
-            client,
-            state,
-            "summary_page",
-            lec.sub_id,
-            lecture_page_id,
-            "Summary",
+            client, state, "summary_page", lec.sub_id, lecture_page_id, "Summary"
         )
         transcript_page_id, transcript_page_url = ensure_child_page(
-            client,
-            state,
-            "transcript_page",
-            lec.sub_id,
-            lecture_page_id,
-            "Transcript",
+            client, state, "transcript_page", lec.sub_id, lecture_page_id, "Transcript"
         )
 
         lecture_blocks = [
@@ -567,13 +566,14 @@ def sync(db_path: str, parent_page_id: str, notion_token: str) -> None:
             paragraph_block(f"Lecture database: {DATABASE_TITLE}"),
             paragraph_block(f"Course index page: https://www.notion.so/{courses_page_id.replace('-', '')}"),
             paragraph_block(f"Total lectures synced: {len(lectures)}"),
+            paragraph_block(f"Total courses synced: {len(course_meta)}"),
             paragraph_block(f"Archived stale lecture-linked pages this run: {archived}"),
         ],
     )
 
     conn.commit()
     conn.close()
-    print(f"notion sync done: lectures={len(lectures)} created={created} updated={updated} archived={archived}")
+    print(f"notion sync done: lectures={len(lectures)} courses={len(course_meta)} created={created} updated={updated} archived={archived}")
 
 
 def main() -> int:
