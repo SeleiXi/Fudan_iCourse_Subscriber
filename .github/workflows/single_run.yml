@@ -11,6 +11,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: icourse-check
+  cancel-in-progress: false
+
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -102,6 +106,22 @@ jobs:
           RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
         run: python -u main.py
 
+      - name: Sync to Notion
+        if: always()
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_PARENT_PAGE_ID: ${{ secrets.NOTION_PARENT_PAGE_ID }}
+        run: |
+          if [ ! -f data/icourse.db ]; then
+            echo "No database file, skipping Notion sync."
+            exit 0
+          fi
+          if [ -z "$NOTION_TOKEN" ] || [ -z "$NOTION_PARENT_PAGE_ID" ]; then
+            echo "Notion secrets not configured, skipping."
+            exit 0
+          fi
+          python scripts/sync_notion.py --db data/icourse.db
+
       - name: Deploy database to data branch
         if: always()
         env:
@@ -119,7 +139,6 @@ jobs:
             exit 0
           fi
 
-          # Re-fetch latest remote DB (may have been updated by concurrent workflow)
           DEPLOY_DB=data/icourse.db
           git fetch origin data --depth=1 2>/dev/null || echo "No data branch yet."
           if git rev-parse origin/data >/dev/null 2>&1; then

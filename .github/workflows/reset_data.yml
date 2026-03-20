@@ -20,8 +20,6 @@ on:
 permissions:
   contents: write
 
-# Reset is destructive — must not overlap with check/single_run (whose
-# additive merge would re-insert deleted rows).
 concurrency:
   group: db-reset
   cancel-in-progress: false
@@ -29,7 +27,7 @@ concurrency:
 jobs:
   reset:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +36,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
 
       - name: Fetch database from data branch
         run: |
@@ -71,6 +72,17 @@ jobs:
             ARGS="$ARGS --sub-title '${{ inputs.sub_title }}'"
           fi
           eval python scripts/reset_course_data.py $ARGS
+
+      - name: Sync to Notion
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_PARENT_PAGE_ID: ${{ secrets.NOTION_PARENT_PAGE_ID }}
+        run: |
+          if [ -z "$NOTION_TOKEN" ] || [ -z "$NOTION_PARENT_PAGE_ID" ]; then
+            echo "Notion secrets not configured, skipping."
+            exit 0
+          fi
+          python scripts/sync_notion.py --db data/icourse.db
 
       - name: Deploy updated database to data branch
         env:

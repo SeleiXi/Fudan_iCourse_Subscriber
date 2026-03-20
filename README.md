@@ -81,7 +81,7 @@
 
 ### 第 6 步：运行
 
-- **自动运行**：默认为每天下午 13:00、晚上 22:00（北京时间）自动执行，如需修改可在 `check.yml` 中修改 cron
+- **自动运行**：默认每天 21:17（北京时间）自动执行，如需修改可在 `check.yml` 中修改 cron；建议另外在你自己的服务器上加一个 cron 兜底触发 `workflow_dispatch`，避免 GitHub 定时偶发失效
 - **手动触发**：进入仓库 → Actions → **iCourse Check** → Run workflow
 
 首次运行会处理所有已有录播，后续只处理新增课次。
@@ -159,7 +159,7 @@ python main.py
 ```mermaid
 flowchart TD
     %% GitHub Actions 层级
-    subgraph Cron ["GitHub Actions Cron (每天 13:00 & 22:00 UTC+8)"]
+    subgraph Cron ["GitHub Actions Cron (每天 21:17 UTC+8)"]
         A1["1. 从 data 分支拉取并解密 icourse.db"]
         A2["2. python main.py"]
         A3["3. 加密 icourse.db → 推送到 data 分支"]
