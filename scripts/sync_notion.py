@@ -452,6 +452,9 @@ def sync(db_path: str, parent_page_id: str, notion_token: str) -> None:
     root_id, db_id, courses_page_id = ensure_root_and_db(
         client, state, parent_page_id, force_reset_database=force_reset_database
     )
+    if force_reset_database:
+        for local_id, _ in list(state.items_for_entity("db_row")):
+            state.delete_map("db_row", local_id)
     lectures = select_lectures(conn)
     current_sub_ids = {lec.sub_id for lec in lectures}
     archived = archive_stale_lectures(client, state, current_sub_ids)
