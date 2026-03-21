@@ -160,11 +160,9 @@ def run():
     db = Database()
     transcriber = Transcriber()
     summarizer = Summarizer()
-    emailer = Emailer() if config.SMTP_EMAIL and config.SMTP_PASSWORD else None
 
     vpn = login_with_retry()
     client = ICourseClient(vpn)
-    email_items = []
 
     for course_id in config.COURSE_IDS:
         try:
@@ -246,34 +244,17 @@ def run():
             print(f"  ERROR processing course {course_id}:")
             traceback.print_exc()
 
-    # Recover any previously processed-but-unsent lectures
+    # Email delivery is handled by a dedicated workflow step.
+    # We intentionally leave processed-but-unsent lectures in the database so
+    # the Send email step can deliver them (or skip explicitly when none exist).
     unsent = db.get_unsent_lectures()
     if unsent:
-        seen_sub_ids = {item["sub_id"] for item in email_items}
-        for row in unsent:
-            if row["sub_id"] not in seen_sub_ids:
-                email_items.append({
-                    "sub_id": row["sub_id"],
-                    "course_title": row["course_title"],
-                    "sub_title": row["sub_title"],
-                    "date": row["date"],
-                    "summary": row["summary"],
-                })
-        print(f"[Email] Including {len(unsent)} previously unsent lecture(s).")
+        print(f"[Email] Pending unsent lecture(s): {len(unsent)}")
+    else:
+        print("[Email] No pending lecture summaries to send.")
 
-    # Send one email with all summaries
-    if emailer and email_items:
-        try:
-            print(f"\n[Email] Sending summary for {len(email_items)} lecture(s)...")
-            if emailer.send(email_items):
-                db.mark_emailed_batch([item["sub_id"] for item in email_items])
-            else:
-                print("[Email] Send failed, lectures will be retried next run.")
-        except Exception:
-            print("[Email] Failed to send:")
-            traceback.print_exc()
-
-    print(f"\n{'=' * 60}")
+    print(f"
+{'=' * 60}")
     print("Run complete.")
 
 
