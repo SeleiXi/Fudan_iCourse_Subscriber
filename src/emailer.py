@@ -108,6 +108,7 @@ li { margin-bottom: 4px; }
 """
 
 _MIN_INLINE_HEIGHT = 13  # minimum logical height for inline formulas (px)
+_MAX_CID_IMAGES = 400
 
 _IMAGE_CACHE: dict[str, tuple] = {}
 
@@ -266,6 +267,8 @@ def _resolve_src(url: str, img_data: bytes | None,
                  cid_images: dict | None) -> str:
     """Return a CID reference if embedding, otherwise the original URL."""
     if cid_images is not None and img_data:
+        if len(cid_images) >= _MAX_CID_IMAGES:
+            return url
         cid = f"latex-{uuid.uuid4().hex[:12]}"
         cid_images[cid] = img_data
         return f"cid:{cid}"
@@ -357,16 +360,21 @@ class Emailer:
         msg_alt.attach(MIMEText(html, "html", "utf-8"))
         msg.attach(msg_alt)
 
-        # Attach CID images
-        for cid, png_data in cid_images.items():
-            img_part = MIMEImage(png_data, "png")
-            img_part.add_header("Content-ID", f"<{cid}>")
-            img_part.add_header("Content-Disposition", "inline",
-                                filename=f"{cid}.png")
-            msg.attach(img_part)
-
+        # Attach CID images only when the message stays below Gmail's
+        # attachment-count limit.
         if cid_images:
+            for cid, png_data in cid_images.items():
+                img_part = MIMEImage(png_data, "png")
+                img_part.add_header("Content-ID", f"<{cid}>")
+                img_part.add_header("Content-Disposition", "inline",
+                                    filename=f"{cid}.png")
+                msg.attach(img_part)
             print(f"[Emailer] Embedded {len(cid_images)} LaTeX images as CID")
+            if len(cid_images) >= _MAX_CID_IMAGES:
+                print(
+                    "[Emailer] CID embedding capped at "
+                    f"{_MAX_CID_IMAGES}; remaining formulas use remote images."
+                )
 
         # Retry with exponential backoff
         for attempt in range(3):
