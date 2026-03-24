@@ -157,6 +157,9 @@ def run():
         return
 
     db = Database()
+    notion_recorded_sub_ids = db.get_notion_recorded_sub_ids()
+    if notion_recorded_sub_ids:
+        print(f"[Notion] Cached recorded lecture(s): {len(notion_recorded_sub_ids)}")
     transcriber = Transcriber()
     summarizer = Summarizer()
 
@@ -185,7 +188,15 @@ def run():
                 lec for lec in lectures
                 if lec.get("has_playback")
                 and str(lec["sub_id"]) not in known_processed
+                and str(lec["sub_id"]) not in notion_recorded_sub_ids
             ]
+            skipped_by_notion = [
+                lec for lec in lectures
+                if lec.get("has_playback")
+                and str(lec["sub_id"]) in notion_recorded_sub_ids
+            ]
+            if skipped_by_notion:
+                print(f"  [Notion] Skipping {len(skipped_by_notion)} lecture(s) already recorded in Notion.")
             # Deduplicate by sub_title (school system sometimes lists duplicates)
             seen_titles = set()
             deduped = []
@@ -204,7 +215,9 @@ def run():
             # Merge: new from API + retries from DB
             retry_only = [
                 {"sub_id": u["sub_id"], "sub_title": u["sub_title"], "date": u["date"]}
-                for u in unprocessed if u["sub_id"] not in new_ids
+                for u in unprocessed
+                if u["sub_id"] not in new_ids
+                and u["sub_id"] not in notion_recorded_sub_ids
             ]
             new_lectures.extend(retry_only)
 

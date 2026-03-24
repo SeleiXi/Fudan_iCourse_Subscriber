@@ -39,6 +39,20 @@ class Database:
                     FOREIGN KEY (course_id) REFERENCES courses(course_id)
                 )
             """)
+            self.conn.execute("""
+                CREATE TABLE IF NOT EXISTS notion_known_lectures (
+                    sub_id TEXT PRIMARY KEY,
+                    course_id TEXT,
+                    sub_title TEXT,
+                    date TEXT,
+                    notion_row_id TEXT NOT NULL,
+                    status TEXT,
+                    summary_chars INTEGER DEFAULT 0,
+                    transcript_chars INTEGER DEFAULT 0,
+                    stable INTEGER DEFAULT 0,
+                    synced_at TEXT NOT NULL
+                )
+            """)
             # Migrate: add error tracking and summary_model columns
             existing = {
                 row[1]
@@ -181,3 +195,24 @@ class Database:
                  AND l.summary IS NOT NULL""",
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def get_notion_recorded_sub_ids(
+        self,
+        course_id: str | None = None,
+        *,
+        stable_only: bool = True,
+    ) -> set[str]:
+        """Return lecture sub_ids cached from Notion.
+
+        ``stable_only=True`` keeps only rows that already look complete in
+        Notion, so transient pending/error rows do not suppress retries.
+        """
+        query = "SELECT sub_id FROM notion_known_lectures WHERE 1 = 1"
+        params: list[object] = []
+        if course_id:
+            query += " AND course_id = ?"
+            params.append(course_id)
+        if stable_only:
+            query += " AND stable = 1"
+        rows = self.conn.execute(query, tuple(params)).fetchall()
+        return {row["sub_id"] for row in rows if row["sub_id"]}

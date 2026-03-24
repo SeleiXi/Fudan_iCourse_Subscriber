@@ -245,6 +245,27 @@ class NotionClient:
     def create_database_page(self, database_id: str, properties: dict[str, Any]) -> dict[str, Any]:
         return self.request("POST", "/pages", json_body={"parent": {"database_id": database_id}, "properties": properties})
 
+    def query_database(
+        self,
+        database_id: str,
+        *,
+        filter_body: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        cursor = None
+        while True:
+            body: dict[str, Any] = {"page_size": 100}
+            if filter_body:
+                body["filter"] = filter_body
+            if cursor:
+                body["start_cursor"] = cursor
+            data = self.request("POST", f"/databases/{database_id}/query", json_body=body)
+            items.extend(data.get("results", []))
+            if not data.get("has_more"):
+                break
+            cursor = data.get("next_cursor")
+        return items
+
     def block_children(self, block_id: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         cursor = None
@@ -287,6 +308,31 @@ class Lecture:
     summary_model: str
 
 
+@dataclass
+class RemoteRow:
+    row_id: str
+    sub_id: str
+    course_id: str
+    course_title: str
+    sub_title: str
+    date: str
+    status: str
+    summary_chars: int
+    transcript_chars: int
+    course_page_url: str
+    lecture_page_url: str
+    summary_page_url: str
+    transcript_page_url: str
+
+    @property
+    def is_stable(self) -> bool:
+        return (
+            self.status in {"processed", "emailed"}
+            or self.summary_chars > 0
+            or self.transcript_chars > 0
+        )
+
+
 class SyncState:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
@@ -300,6 +346,22 @@ class SyncState:
                 local_id TEXT NOT NULL,
                 notion_id TEXT NOT NULL,
                 PRIMARY KEY (entity_type, local_id)
+            )
+            """
+        )
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS notion_known_lectures (
+                sub_id TEXT PRIMARY KEY,
+                course_id TEXT,
+                sub_title TEXT,
+                date TEXT,
+                notion_row_id TEXT NOT NULL,
+                status TEXT,
+                summary_chars INTEGER DEFAULT 0,
+                transcript_chars INTEGER DEFAULT 0,
+                stable INTEGER DEFAULT 0,
+                synced_at TEXT NOT NULL
             )
             """
         )
@@ -332,6 +394,35 @@ class SyncState:
             (entity_type,),
         ).fetchall()
 
+    def replace_known_lectures(self, rows: list["RemoteRow"]) -> None:
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with self.conn:
+            self.conn.execute("DELETE FROM notion_known_lectures")
+            self.conn.executemany(
+                """
+                INSERT INTO notion_known_lectures (
+                    sub_id, course_id, sub_title, date, notion_row_id,
+                    status, summary_chars, transcript_chars, stable, synced_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        row.sub_id,
+                        row.course_id,
+                        row.sub_title,
+                        row.date,
+                        row.row_id,
+                        row.status,
+                        row.summary_chars,
+                        row.transcript_chars,
+                        1 if row.is_stable else 0,
+                        now,
+                    )
+                    for row in rows
+                    if row.sub_id
+                ],
+            )
+
 
 def select_lectures(conn: sqlite3.Connection) -> list[Lecture]:
     conn.row_factory = sqlite3.Row
@@ -357,6 +448,154 @@ def select_lectures(conn: sqlite3.Connection) -> list[Lecture]:
         """
     ).fetchall()
     return [Lecture(**dict(row)) for row in rows]
+
+
+def _property_plain_text(prop: dict[str, Any] | None, key: str) -> str:
+    if not prop:
+        return ""
+    items = prop.get(key, [])
+    return "".join(item.get("plain_text", "") for item in items).strip()
+
+
+def _property_number(prop: dict[str, Any] | None) -> int:
+    if not prop:
+        return 0
+    value = prop.get("number")
+    if value is None:
+        return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _property_select(prop: dict[str, Any] | None) -> str:
+    if not prop:
+        return ""
+    select = prop.get("select")
+    if not isinstance(select, dict):
+        return ""
+    return (select.get("name") or "").strip()
+
+
+def _page_id_from_url(url: str) -> str:
+    if not url:
+        return ""
+    match = re.search(r"([0-9a-fA-F]{32})(?:\?.*)?$", url)
+    if not match:
+        return ""
+    raw = match.group(1).lower()
+    return f"{raw[0:8]}-{raw[8:12]}-{raw[12:16]}-{raw[16:20]}-{raw[20:32]}"
+
+
+def _remote_row_from_page(page: dict[str, Any]) -> RemoteRow:
+    props = page.get("properties", {})
+    return RemoteRow(
+        row_id=page["id"],
+        sub_id=_property_plain_text(props.get("Sub ID"), "rich_text"),
+        course_id=_property_plain_text(props.get("Course ID"), "rich_text"),
+        course_title=_property_plain_text(props.get("Course"), "rich_text"),
+        sub_title=_property_plain_text(props.get("Lecture"), "rich_text"),
+        date=_property_plain_text(props.get("Date"), "rich_text"),
+        status=_property_select(props.get("Status")),
+        summary_chars=_property_number(props.get("Summary Chars")),
+        transcript_chars=_property_number(props.get("Transcript Chars")),
+        course_page_url=(props.get("Course Page", {}).get("url") or "").strip(),
+        lecture_page_url=(props.get("Lecture Page", {}).get("url") or "").strip(),
+        summary_page_url=(props.get("Summary Page", {}).get("url") or "").strip(),
+        transcript_page_url=(props.get("Transcript Page", {}).get("url") or "").strip(),
+    )
+
+
+def fetch_remote_rows(client: NotionClient, database_id: str) -> list[RemoteRow]:
+    return [_remote_row_from_page(page) for page in client.query_database(database_id)]
+
+
+def _remote_row_rank(row: RemoteRow) -> tuple[int, int, int, int, str]:
+    status_rank = {"emailed": 3, "processed": 2, "pending": 1, "error": 0}.get(row.status, 0)
+    url_count = sum(
+        1
+        for value in (
+            row.course_page_url,
+            row.lecture_page_url,
+            row.summary_page_url,
+            row.transcript_page_url,
+        )
+        if value
+    )
+    return (
+        1 if row.is_stable else 0,
+        row.summary_chars + row.transcript_chars,
+        status_rank,
+        url_count,
+        row.row_id,
+    )
+
+
+def dedupe_remote_rows(
+    client: NotionClient,
+    rows: list[RemoteRow],
+) -> tuple[list[RemoteRow], int]:
+    rows_by_sub_id: dict[str, list[RemoteRow]] = {}
+    passthrough: list[RemoteRow] = []
+    for row in rows:
+        if row.sub_id:
+            rows_by_sub_id.setdefault(row.sub_id, []).append(row)
+        else:
+            passthrough.append(row)
+
+    deduped: list[RemoteRow] = list(passthrough)
+    archived = 0
+    for sub_id, group in rows_by_sub_id.items():
+        group.sort(key=_remote_row_rank, reverse=True)
+        keeper = group[0]
+        deduped.append(keeper)
+        for duplicate in group[1:]:
+            try:
+                client.archive_page(duplicate.row_id)
+                archived += 1
+                print(
+                    f"[Notion] Archived duplicate database row for sub_id={sub_id}: "
+                    f"{duplicate.row_id} -> keep {keeper.row_id}"
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"warning: failed to archive duplicate notion row {duplicate.row_id}: {exc}",
+                    file=sys.stderr,
+                )
+    return deduped, archived
+
+
+def seed_state_from_remote_rows(
+    state: SyncState,
+    rows: list[RemoteRow],
+    current_sub_ids: set[str],
+) -> None:
+    current_course_ids: set[str] = set()
+    for row in rows:
+        if row.sub_id not in current_sub_ids:
+            continue
+        current_course_ids.add(row.course_id)
+        state.set_map("db_row", row.sub_id, row.row_id)
+
+        lecture_page_id = _page_id_from_url(row.lecture_page_url)
+        if lecture_page_id:
+            state.set_map("lecture_page", row.sub_id, lecture_page_id)
+
+        summary_page_id = _page_id_from_url(row.summary_page_url)
+        if summary_page_id:
+            state.set_map("summary_page", row.sub_id, summary_page_id)
+
+        transcript_page_id = _page_id_from_url(row.transcript_page_url)
+        if transcript_page_id:
+            state.set_map("transcript_page", row.sub_id, transcript_page_id)
+
+    for row in rows:
+        if row.course_id not in current_course_ids:
+            continue
+        course_page_id = _page_id_from_url(row.course_page_url)
+        if course_page_id:
+            state.set_map("course_page", row.course_id, course_page_id)
 
 
 def ensure_child_page(client: NotionClient, state: SyncState, entity_type: str, local_id: str, parent_page_id: str, title: str, initial_blocks: list[dict[str, Any]] | None = None) -> tuple[str, str]:
@@ -513,6 +752,10 @@ def sync(db_path: str, parent_page_id: str, notion_token: str) -> None:
             state.delete_map("db_row", local_id)
     lectures = select_lectures(conn)
     current_sub_ids = {lec.sub_id for lec in lectures}
+    remote_rows = fetch_remote_rows(client, db_id)
+    remote_rows, remote_duplicates_archived = dedupe_remote_rows(client, remote_rows)
+    state.replace_known_lectures(remote_rows)
+    seed_state_from_remote_rows(state, remote_rows, current_sub_ids)
     archived = archive_stale_lectures(client, state, current_sub_ids)
 
     created = updated = 0
@@ -627,12 +870,21 @@ def sync(db_path: str, parent_page_id: str, notion_token: str) -> None:
             paragraph_block(f"Total lectures synced: {len(lectures)}"),
             paragraph_block(f"Total courses synced: {len(course_meta)}"),
             paragraph_block(f"Archived stale lecture-linked pages this run: {archived}"),
+            paragraph_block(f"Archived duplicate database rows this run: {remote_duplicates_archived}"),
         ],
     )
 
     conn.commit()
     conn.close()
-    print(f"notion sync done: lectures={len(lectures)} courses={len(course_meta)} created={created} updated={updated} archived={archived}")
+    print(
+        "notion sync done: "
+        f"lectures={len(lectures)} "
+        f"courses={len(course_meta)} "
+        f"created={created} "
+        f"updated={updated} "
+        f"archived={archived} "
+        f"deduped_rows={remote_duplicates_archived}"
+    )
 
 
 def main() -> int:
