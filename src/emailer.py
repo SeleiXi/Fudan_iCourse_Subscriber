@@ -2,19 +2,19 @@ import re
 import smtplib
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
-import requests
-from io import BytesIO
-from PIL import Image
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from email.mime.image import MIMEImage
-from html import escape
 from email.utils import formataddr
+from html import escape
+from io import BytesIO
 from urllib.parse import quote
 
 import markdown
+import requests
+from PIL import Image
 from pygments.formatters import HtmlFormatter
 
 from . import config
@@ -157,13 +157,13 @@ def _prefetch_latex_images(urls: list[str], dpi: int = 300) -> None:
 def _md_to_html(md_text: str, cid_images: dict | None = None) -> str:
     """Convert Markdown to styled HTML, rendering LaTeX math as images.
 
-    Processing order: extract LaTeX → markdown convert → restore as <img>.
+    Processing order: extract LaTeX -> markdown convert -> restore as <img>.
     This prevents the markdown engine from corrupting backslash escapes.
 
     Args:
         md_text: Markdown source text.
         cid_images: When provided (dict), download images and embed via CID
-                    references instead of external URLs.  The dict is populated
+                    references instead of external URLs. The dict is populated
                     with {cid_name: png_bytes} entries for the caller to attach
                     to the MIME message.
     """
@@ -193,14 +193,9 @@ def _md_to_html(md_text: str, cid_images: dict | None = None) -> str:
         latex_map[key] = "$" + match.group(1) + "$"
         return key
 
-    # Extract LaTeX in order: block first, then inline
-    # 1) $$...$$ block formulas
     text = re.sub(r"\$\$(.+?)\$\$", _stash, md_text, flags=re.DOTALL)
-    # 2) \[...\] block formulas (normalize to $$...$$)
     text = re.sub(r"\\\[(.+?)\\\]", _stash_block, text, flags=re.DOTALL)
-    # 3) $...$ inline formulas (not $$)
     text = re.sub(r"(?<!\$)\$(?!\$)(.+?)(?<!\$)\$(?!\$)", _stash, text)
-    # 4) \(...\) inline formulas (normalize to $...$)
     text = re.sub(r"\\\((.+?)\\\)", _stash_inline, text)
 
     html = markdown.markdown(
@@ -209,8 +204,6 @@ def _md_to_html(md_text: str, cid_images: dict | None = None) -> str:
         extension_configs=_MD_EXTENSION_CONFIGS,
     )
 
-    # Build URL list and pre-fetch all LaTeX images concurrently
-    # Each entry: (url, latex_content, is_block)
     latex_info: dict[str, tuple[str, str, bool]] = {}
     for key, original in latex_map.items():
         is_block = original.startswith("$$")
@@ -233,16 +226,15 @@ def _md_to_html(md_text: str, cid_images: dict | None = None) -> str:
                     f'width="{w}" height="{h}" '
                     f'style="width:{w}px;height:{h}px;max-width:none;'
                     f'vertical-align:middle;border:none;display:inline-block;">'
-                    f'</div>'
+                    f"</div>"
                 )
             else:
                 img_tag = (
                     f'<div style="text-align:center;margin:16px 0">'
-                    f'<code>{escape(latex_content)}</code></div>'
+                    f"<code>{escape(latex_content)}</code></div>"
                 )
         else:
             if w and h:
-                # Enforce minimum height so formulas aren't smaller than text
                 if h < _MIN_INLINE_HEIGHT:
                     scale = _MIN_INLINE_HEIGHT / h
                     w = max(1, int(w * scale))
@@ -256,15 +248,14 @@ def _md_to_html(md_text: str, cid_images: dict | None = None) -> str:
                     f'vertical-align:-3px;border:none;margin:0 2px;">'
                 )
             else:
-                img_tag = f'<code>{escape(latex_content)}</code>'
+                img_tag = f"<code>{escape(latex_content)}</code>"
 
         html = html.replace(key, img_tag)
 
     return html
 
 
-def _resolve_src(url: str, img_data: bytes | None,
-                 cid_images: dict | None) -> str:
+def _resolve_src(url: str, img_data: bytes | None, cid_images: dict | None) -> str:
     """Return a CID reference if embedding, otherwise the original URL."""
     if cid_images is not None and img_data:
         if len(cid_images) >= _MAX_CID_IMAGES:
@@ -303,41 +294,44 @@ class Emailer:
         if not items:
             return True
 
-        # Group by course (preserve insertion order)
         courses: OrderedDict[str, list[dict]] = OrderedDict()
         for item in items:
             courses.setdefault(item["course_title"], []).append(item)
 
-        # Subject
-        parts = [f"{ct} ({len(lecs)})" for ct, lecs in courses.items()]
+        parts = [
+            f"{course_title} ({sum(1 for lec in lectures if lec.get('sub_id') != '__global_reminder__')})"
+            for course_title, lectures in courses.items()
+        ]
         subject = f"[FiCS] {', '.join(parts)}"
 
-        # Plain text (Markdown as-is, readable without rendering)
-        plain_sections = []
+        plain_sections: list[str] = []
         for course_title, lectures in courses.items():
             plain_sections.append(f"{'=' * 40}")
-            plain_sections.append(f"课程：{course_title}")
+            plain_sections.append(f"\u8bfe\u7a0b\uff1a{course_title}")
             plain_sections.append(f"{'=' * 40}")
             for lec in lectures:
-                plain_sections.append(
-                    f"\n--- {lec['sub_title']} ({lec['date']}) ---\n"
-                )
+                lecture_label = lec["sub_title"]
+                lecture_date = lec.get("date")
+                if lecture_date:
+                    lecture_label = f"{lecture_label} ({lecture_date})"
+                plain_sections.append(f"\n--- {lecture_label} ---\n")
                 plain_sections.append(lec["summary"])
         plain = "\n".join(plain_sections)
 
-        # HTML (Markdown → styled HTML with CID-embedded LaTeX images)
         cid_images: dict[str, bytes] = {}
-        body_parts = []
+        body_parts: list[str] = []
         for course_title, lectures in courses.items():
             body_parts.append(f"<h2>{escape(course_title)}</h2>")
             for lec in lectures:
-                body_parts.append(
-                    f"<h3>{escape(lec['sub_title'])} "
-                    f"<small>({escape(lec['date'])})</small></h3>"
-                )
-                body_parts.append(
-                    _md_to_html(lec["summary"], cid_images=cid_images)
-                )
+                lecture_label = escape(lec["sub_title"])
+                lecture_date = lec.get("date")
+                if lecture_date:
+                    body_parts.append(
+                        f"<h3>{lecture_label} <small>({escape(lecture_date)})</small></h3>"
+                    )
+                else:
+                    body_parts.append(f"<h3>{lecture_label}</h3>")
+                body_parts.append(_md_to_html(lec["summary"], cid_images=cid_images))
                 body_parts.append("<hr>")
 
         html = (
@@ -349,7 +343,6 @@ class Emailer:
             + "</body></html>"
         )
 
-        # Build MIME: related > alternative > (plain, html) + image attachments
         msg = MIMEMultipart("related")
         msg["Subject"] = subject
         msg["From"] = formataddr(("iCourse Subscriber", self.sender))
@@ -360,14 +353,15 @@ class Emailer:
         msg_alt.attach(MIMEText(html, "html", "utf-8"))
         msg.attach(msg_alt)
 
-        # Attach CID images only when the message stays below Gmail's
-        # attachment-count limit.
         if cid_images:
             for cid, png_data in cid_images.items():
                 img_part = MIMEImage(png_data, "png")
                 img_part.add_header("Content-ID", f"<{cid}>")
-                img_part.add_header("Content-Disposition", "inline",
-                                    filename=f"{cid}.png")
+                img_part.add_header(
+                    "Content-Disposition",
+                    "inline",
+                    filename=f"{cid}.png",
+                )
                 msg.attach(img_part)
             print(f"[Emailer] Embedded {len(cid_images)} LaTeX images as CID")
             if len(cid_images) >= _MAX_CID_IMAGES:
@@ -376,7 +370,6 @@ class Emailer:
                     f"{_MAX_CID_IMAGES}; remaining formulas use remote images."
                 )
 
-        # Retry with exponential backoff
         for attempt in range(3):
             try:
                 if self.use_tls:
