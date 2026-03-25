@@ -614,9 +614,16 @@ def ensure_child_page(client: NotionClient, state: SyncState, entity_type: str, 
 
 def replace_page_content(client: NotionClient, page_id: str, blocks: list[dict[str, Any]]) -> None:
     for child in client.block_children(page_id):
+        if child.get("archived"):
+            continue
         if child.get("type") in {"child_page", "child_database"}:
             continue
-        client.archive_block(child["id"])
+        try:
+            client.archive_block(child["id"])
+        except requests.HTTPError as exc:
+            if "Can't edit block that is archived" in str(exc):
+                continue
+            raise
     if blocks:
         client.append_children(page_id, blocks)
 
