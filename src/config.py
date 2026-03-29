@@ -1,5 +1,13 @@
 import os
 
+
+def _env_or_default(name: str, default: str) -> str:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    value = value.strip()
+    return value or default
+
 STUDENT_ID = os.environ.get("StuId", "")
 PASSWORD = os.environ.get("UISPsw", "")
 
@@ -41,12 +49,10 @@ GEMINI_MODELS = [
 # SMTP
 SMTP_EMAIL = os.environ.get("SMTP_EMAIL", "")
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
-RECEIVER_EMAIL = os.environ.get("RECEIVER_EMAIL", "bzhanthresh@gmail.com")
-SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.gmail.com")
-SMTP_PORT = int(os.environ.get("SMTP_PORT", "587"))
-SMTP_USE_TLS = os.environ.get("SMTP_USE_TLS", "true").lower() in (
-    "1", "true", "yes", "on"
-)
+RECEIVER_EMAIL = _env_or_default("RECEIVER_EMAIL", "bzhanthresh@gmail.com")
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = 587
+SMTP_USE_TLS = True
 
 # Database & Storage
 DATA_DIR = os.environ.get("DATA_DIR", "data")

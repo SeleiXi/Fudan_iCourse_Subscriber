@@ -9,7 +9,6 @@ import traceback
 
 from src import config
 from src.database import Database
-from src.emailer import Emailer
 from src.icourse import ICourseClient
 from src.summarizer import Summarizer
 from src.transcriber import IncompleteAudioError, NoAudioStreamError, Transcriber
@@ -224,18 +223,10 @@ def run():
                 )
                 client = _check_session(client)
                 try:
-                    summary = process_lecture(
+                    process_lecture(
                         client, db, transcriber, summarizer,
                         course_id, course_title, lecture,
                     )
-                    if summary:
-                        email_items.append({
-                            "sub_id": sub_id,
-                            "course_title": course_title,
-                            "sub_title": lecture.get("sub_title", sub_id),
-                            "date": lecture.get("date", ""),
-                            "summary": summary,
-                        })
                 except Exception:
                     print(f"    ERROR processing {sub_id}:")
                     traceback.print_exc()
@@ -253,8 +244,7 @@ def run():
     else:
         print("[Email] No pending lecture summaries to send.")
 
-    print(f"
-{'=' * 60}")
+    print(f"\n{'=' * 60}")
     print("Run complete.")
 
 

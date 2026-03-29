@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sqlite3
@@ -18,10 +19,19 @@ NOTION_VERSION = "2022-06-28"
 ROOT_PAGE_TITLE = os.getenv("NOTION_ROOT_PAGE_TITLE", "iCourse Lectures")
 DATABASE_TITLE = os.getenv("NOTION_DATABASE_TITLE", "26Spring数据库")
 COURSE_INDEX_TITLE = os.getenv("NOTION_COURSE_INDEX_TITLE", "Courses")
+_NOTION_INVALID_TEXT_RE = re.compile(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]")
+_NOTION_APPEND_BATCH_SIZE = 25
+_NOTION_APPEND_MAX_BYTES = 350_000
+
+
+def sanitize_notion_text(text: str) -> str:
+    text = text or ""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return _NOTION_INVALID_TEXT_RE.sub("", text)
 
 
 def text_chunks(text: str, limit: int = 1800) -> list[str]:
-    text = text or ""
+    text = sanitize_notion_text(text)
     if not text:
         return [""]
     out: list[str] = []
@@ -154,11 +164,57 @@ class NotionClient:
             if resp.status_code >= 500 and attempt < 5:
                 time.sleep(1.5 * (attempt + 1))
                 continue
-            resp.raise_for_status()
+            try:
+                resp.raise_for_status()
+            except requests.HTTPError as exc:
+                detail = resp.text
+                try:
+                    payload = resp.json()
+                except ValueError:
+                    payload = None
+                if isinstance(payload, dict):
+                    message = payload.get("message")
+                    code = payload.get("code")
+                    request_id = payload.get("request_id")
+                    detail_parts = [part for part in (code, message) if part]
+                    if request_id:
+                        detail_parts.append(f"request_id={request_id}")
+                    if detail_parts:
+                        detail = " | ".join(detail_parts)
+                raise requests.HTTPError(
+                    f"{method} {path} failed with HTTP {resp.status_code}: {detail}",
+                    response=resp,
+                ) from exc
             if not resp.text:
                 return {}
             return resp.json()
         raise RuntimeError(f"Notion request failed after retries: {method} {path}")
+
+    @staticmethod
+    def _children_batches(children: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        batches: list[list[dict[str, Any]]] = []
+        batch: list[dict[str, Any]] = []
+        batch_bytes = 0
+
+        for child in children:
+            child_bytes = len(
+                json.dumps({"children": [child]}, ensure_ascii=False).encode("utf-8")
+            )
+            if batch and (
+                len(batch) >= _NOTION_APPEND_BATCH_SIZE
+                or batch_bytes + child_bytes > _NOTION_APPEND_MAX_BYTES
+            ):
+                batches.append(batch)
+                batch = []
+                batch_bytes = 0
+
+            batch.append(child)
+            batch_bytes += child_bytes
+
+        if batch:
+            batches.append(batch)
+
+        return batches
 
     def create_page(self, parent_page_id: str, title: str, children: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -204,8 +260,8 @@ class NotionClient:
         return items
 
     def append_children(self, block_id: str, children: list[dict[str, Any]]) -> None:
-        for i in range(0, len(children), 100):
-            self.request("PATCH", f"/blocks/{block_id}/children", json_body={"children": children[i : i + 100]})
+        for batch in self._children_batches(children):
+            self.request("PATCH", f"/blocks/{block_id}/children", json_body={"children": batch})
 
     def archive_block(self, block_id: str) -> None:
         self.request("PATCH", f"/blocks/{block_id}", json_body={"archived": True})
