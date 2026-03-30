@@ -156,7 +156,15 @@ class NotionClient:
     def request(self, method: str, path: str, *, json_body: dict[str, Any] | None = None) -> dict[str, Any]:
         url = f"https://api.notion.com/v1{path}"
         for attempt in range(6):
-            resp = self.session.request(method, url, json=json_body, timeout=60)
+            try:
+                resp = self.session.request(method, url, json=json_body, timeout=120)
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                if attempt < 5:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise requests.RequestException(
+                    f"{method} {path} failed after retries: {type(exc).__name__}: {exc}"
+                ) from exc
             if resp.status_code == 429:
                 retry = float(resp.headers.get("Retry-After", "1"))
                 time.sleep(retry + 0.5)
