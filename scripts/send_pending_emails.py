@@ -93,7 +93,6 @@ def main() -> int:
         return 0
 
     print(f"[Email] Sending {len(items)} pending lecture(s)...")
-    reminder_summary = _build_global_reminder_summary(items)
     by_course: OrderedDict[str, list[dict]] = OrderedDict()
     for item in items:
         by_course.setdefault(item["course_title"], []).append(item)
@@ -103,6 +102,7 @@ def main() -> int:
     all_ok = True
 
     for course_title, course_items in by_course.items():
+        reminder_summary = _build_global_reminder_summary(course_items)
         payload = list(course_items)
         if reminder_summary:
             payload = [
