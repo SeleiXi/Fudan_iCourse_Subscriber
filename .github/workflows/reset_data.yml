@@ -54,12 +54,10 @@ jobs:
 
       - name: Decrypt database
         env:
-          DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}${{ secrets.DASHSCOPE_API_KEY }}${{ secrets.SMTP_PASSWORD }}
+          DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}
+          LEGACY_DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}${{ secrets.DASHSCOPE_API_KEY }}${{ secrets.SMTP_PASSWORD }}
         run: |
-          openssl enc -aes-256-cbc -d -pbkdf2 \
-            -in data/icourse.db.enc -out data/icourse.db \
-            -pass env:DB_KEY
-          echo "Database decrypted."
+          python scripts/db_crypto.py decrypt data/icourse.db.enc data/icourse.db
 
       - name: Reset course data
         run: |
@@ -84,12 +82,10 @@ jobs:
 
       - name: Deploy updated database to data branch
         env:
-          DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}${{ secrets.DASHSCOPE_API_KEY }}${{ secrets.SMTP_PASSWORD }}
+          DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          openssl enc -aes-256-cbc -salt -pbkdf2 \
-            -in data/icourse.db -out data/icourse.db.enc \
-            -pass env:DB_KEY
+          python scripts/db_crypto.py encrypt data/icourse.db data/icourse.db.enc
 
           mkdir -p /tmp/db_deploy/data
           cp data/icourse.db.enc /tmp/db_deploy/data/

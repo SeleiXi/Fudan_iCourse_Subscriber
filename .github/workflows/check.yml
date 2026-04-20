@@ -74,16 +74,10 @@ jobs:
       - name: Decrypt database
         if: hashFiles('data/icourse.db.enc') != ''
         env:
-          DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}${{ secrets.DASHSCOPE_API_KEY }}${{ secrets.SMTP_PASSWORD }}
+          DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}
+          LEGACY_DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}${{ secrets.DASHSCOPE_API_KEY }}${{ secrets.SMTP_PASSWORD }}
         run: |
-          if openssl enc -aes-256-cbc -d -pbkdf2 \
-            -in data/icourse.db.enc -out data/icourse.db \
-            -pass env:DB_KEY 2>/dev/null; then
-            echo "Database decrypted successfully."
-          else
-            echo "::warning::Decryption failed (new fork or changed secrets). Starting with fresh database."
-            rm -f data/icourse.db
-          fi
+          python scripts/db_crypto.py decrypt data/icourse.db.enc data/icourse.db
 
       - name: Record database state
         id: db-before
@@ -135,7 +129,8 @@ jobs:
       - name: Deploy database to data branch
         if: always()
         env:
-          DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}${{ secrets.DASHSCOPE_API_KEY }}${{ secrets.SMTP_PASSWORD }}
+          DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}
+          LEGACY_DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}${{ secrets.DASHSCOPE_API_KEY }}${{ secrets.SMTP_PASSWORD }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ ! -f data/icourse.db ]; then
@@ -154,18 +149,14 @@ jobs:
           if git rev-parse origin/data >/dev/null 2>&1; then
             git show origin/data:data/icourse.db.enc > data/remote.db.enc 2>/dev/null || true
             if [ -f data/remote.db.enc ] && \
-               openssl enc -aes-256-cbc -d -pbkdf2 \
-                 -in data/remote.db.enc -out data/remote.db \
-                 -pass env:DB_KEY 2>/dev/null; then
+               python scripts/db_crypto.py decrypt data/remote.db.enc data/remote.db; then
               echo "Merging local changes into latest remote database..."
               python scripts/merge_db.py data/icourse.db data/remote.db
               DEPLOY_DB=data/remote.db
             fi
           fi
 
-          openssl enc -aes-256-cbc -salt -pbkdf2 \
-            -in "$DEPLOY_DB" -out data/icourse.db.enc \
-            -pass env:DB_KEY
+          python scripts/db_crypto.py encrypt "$DEPLOY_DB" data/icourse.db.enc
 
           echo "Deploying to data branch..."
           mkdir -p /tmp/db_deploy/data

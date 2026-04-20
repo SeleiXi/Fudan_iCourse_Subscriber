@@ -60,12 +60,10 @@ jobs:
 
       - name: Decrypt database
         env:
-          DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}${{ secrets.DASHSCOPE_API_KEY }}${{ secrets.SMTP_PASSWORD }}
+          DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}
+          LEGACY_DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}${{ secrets.DASHSCOPE_API_KEY }}${{ secrets.SMTP_PASSWORD }}
         run: |
-          openssl enc -aes-256-cbc -d -pbkdf2 \
-            -in data/icourse.db.enc -out data/icourse.db \
-            -pass env:DB_KEY
-          echo "Database decrypted."
+          python scripts/db_crypto.py decrypt data/icourse.db.enc data/icourse.db
 
       - name: Export course summaries
         env:
