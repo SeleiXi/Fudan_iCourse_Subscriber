@@ -22,6 +22,7 @@ COURSE_INDEX_TITLE = os.getenv("NOTION_COURSE_INDEX_TITLE", "Courses")
 _NOTION_INVALID_TEXT_RE = re.compile(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]")
 _NOTION_APPEND_BATCH_SIZE = 25
 _NOTION_APPEND_MAX_BYTES = 350_000
+_NOTION_EQUATION_MAX_CHARS = 1000
 
 
 def sanitize_notion_text(text: str) -> str:
@@ -49,8 +50,71 @@ def text_chunks(text: str, limit: int = 1800) -> list[str]:
     return out
 
 
-def rich_text(text: str) -> list[dict[str, Any]]:
-    items = []
+def _append_text_items(items: list[dict[str, Any]], text: str) -> None:
+    for chunk in text_chunks(text, 1800):
+        if not chunk:
+            continue
+        items.append({"type": "text", "text": {"content": chunk}})
+
+
+def _is_escaped(text: str, index: int) -> bool:
+    backslashes = 0
+    i = index - 1
+    while i >= 0 and text[i] == "\\":
+        backslashes += 1
+        i -= 1
+    return backslashes % 2 == 1
+
+
+def _find_inline_math_end(text: str, start: int) -> int:
+    i = start
+    while i < len(text):
+        if text[i] == "$" and not _is_escaped(text, i):
+            prev_is_dollar = i > 0 and text[i - 1] == "$"
+            next_is_dollar = i + 1 < len(text) and text[i + 1] == "$"
+            if not prev_is_dollar and not next_is_dollar:
+                return i
+        i += 1
+    return -1
+
+
+def _rich_text_with_inline_math(text: str) -> list[dict[str, Any]]:
+    text = sanitize_notion_text(text)
+    items: list[dict[str, Any]] = []
+    pos = 0
+
+    while pos < len(text):
+        start = text.find("$", pos)
+        if start == -1:
+            _append_text_items(items, text[pos:])
+            break
+
+        if _is_escaped(text, start) or (start + 1 < len(text) and text[start + 1] == "$"):
+            _append_text_items(items, text[pos:start + 1])
+            pos = start + 1
+            continue
+
+        end = _find_inline_math_end(text, start + 1)
+        if end == -1:
+            _append_text_items(items, text[pos:])
+            break
+
+        expression = text[start + 1:end].strip()
+        _append_text_items(items, text[pos:start])
+        if expression and len(expression) <= _NOTION_EQUATION_MAX_CHARS:
+            items.append({"type": "equation", "equation": {"expression": expression}})
+        else:
+            _append_text_items(items, text[start:end + 1])
+        pos = end + 1
+
+    return items or [{"type": "text", "text": {"content": ""}}]
+
+
+def rich_text(text: str, *, parse_math: bool = False) -> list[dict[str, Any]]:
+    if parse_math:
+        return _rich_text_with_inline_math(text)
+
+    items: list[dict[str, Any]] = []
     for chunk in text_chunks(text, 1800):
         if not chunk:
             continue
@@ -59,20 +123,27 @@ def rich_text(text: str) -> list[dict[str, Any]]:
 
 
 def paragraph_block(text: str) -> dict[str, Any]:
-    return {"object": "block", "type": "paragraph", "paragraph": {"rich_text": rich_text(text)}}
+    return {"object": "block", "type": "paragraph", "paragraph": {"rich_text": rich_text(text, parse_math=True)}}
 
 
 def heading_block(level: int, text: str) -> dict[str, Any]:
     key = {1: "heading_1", 2: "heading_2", 3: "heading_3"}[level]
-    return {"object": "block", "type": key, key: {"rich_text": rich_text(text)}}
+    return {"object": "block", "type": key, key: {"rich_text": rich_text(text, parse_math=True)}}
 
 
 def bulleted_block(text: str) -> dict[str, Any]:
-    return {"object": "block", "type": "bulleted_list_item", "bulleted_list_item": {"rich_text": rich_text(text)}}
+    return {"object": "block", "type": "bulleted_list_item", "bulleted_list_item": {"rich_text": rich_text(text, parse_math=True)}}
 
 
 def numbered_block(text: str) -> dict[str, Any]:
-    return {"object": "block", "type": "numbered_list_item", "numbered_list_item": {"rich_text": rich_text(text)}}
+    return {"object": "block", "type": "numbered_list_item", "numbered_list_item": {"rich_text": rich_text(text, parse_math=True)}}
+
+
+def equation_block(expression: str) -> dict[str, Any]:
+    expression = sanitize_notion_text(expression).strip()
+    if not expression or len(expression) > _NOTION_EQUATION_MAX_CHARS:
+        return paragraph_block(f"$${expression}$$")
+    return {"object": "block", "type": "equation", "equation": {"expression": expression}}
 
 
 def code_block(text: str) -> dict[str, Any]:
@@ -90,7 +161,9 @@ def markdown_to_blocks(text: str) -> list[dict[str, Any]]:
 
     blocks: list[dict[str, Any]] = []
     in_code = False
+    in_equation = False
     code_lines: list[str] = []
+    equation_lines: list[str] = []
 
     for raw in text.split("\n"):
         line = raw.rstrip()
@@ -109,7 +182,26 @@ def markdown_to_blocks(text: str) -> list[dict[str, Any]]:
             code_lines.append(line)
             continue
 
+        if in_equation:
+            if stripped.endswith("$$"):
+                equation_lines.append(stripped[:-2].strip())
+                blocks.append(equation_block("\n".join(part for part in equation_lines if part)))
+                equation_lines = []
+                in_equation = False
+            else:
+                equation_lines.append(line)
+            continue
+
         if not stripped:
+            continue
+        if stripped.startswith("$$"):
+            rest = stripped[2:].strip()
+            if rest.endswith("$$") and len(rest) >= 2:
+                blocks.append(equation_block(rest[:-2].strip()))
+            else:
+                in_equation = True
+                if rest:
+                    equation_lines.append(rest)
             continue
         if stripped.startswith("### "):
             blocks.append(heading_block(3, stripped[4:].strip()))
@@ -126,6 +218,8 @@ def markdown_to_blocks(text: str) -> list[dict[str, Any]]:
 
     if in_code and code_lines:
         blocks.append(code_block("\n".join(code_lines)))
+    if in_equation and equation_lines:
+        blocks.append(equation_block("\n".join(equation_lines)))
 
     return blocks or [paragraph_block("(empty)")]
 
