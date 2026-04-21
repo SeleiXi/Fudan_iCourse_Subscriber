@@ -1,0 +1,70 @@
+name: Export Obsidian Notes
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows:
+      - iCourse Check
+      - Sync Notion
+    types:
+      - completed
+
+permissions:
+  contents: write
+
+concurrency:
+  group: obsidian-notes-export
+  cancel-in-progress: true
+
+jobs:
+  export:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch database from data branch
+        run: |
+          mkdir -p data
+          git fetch origin data --depth=1 2>/dev/null || true
+          if git rev-parse origin/data >/dev/null 2>&1; then
+            git show origin/data:data/icourse.db.enc > data/icourse.db.enc
+            echo "Database loaded from data branch."
+          else
+            echo "::error::No database found on data branch."
+            exit 1
+          fi
+
+      - name: Decrypt database
+        env:
+          DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}
+          LEGACY_DB_KEY: ${{ secrets.STUID }}${{ secrets.UISPSW }}${{ secrets.DASHSCOPE_API_KEY }}${{ secrets.SMTP_PASSWORD }}
+        run: |
+          python scripts/db_crypto.py decrypt data/icourse.db.enc data/icourse.db
+
+      - name: Export Markdown notes
+        run: |
+          python scripts/export_obsidian_notes.py --db data/icourse.db --out obsidian-export
+
+      - name: Deploy notes branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/obsidian_notes
+          cp -R obsidian-export/. /tmp/obsidian_notes/
+          cd /tmp/obsidian_notes
+
+          git init
+          git checkout -b obsidian-notes
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "chore: export obsidian notes"
+          git push --force "https://${{ github.actor }}:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git" obsidian-notes
