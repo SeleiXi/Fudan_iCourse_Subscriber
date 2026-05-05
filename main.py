@@ -15,10 +15,23 @@ from src.transcriber import IncompleteAudioError, NoAudioStreamError, Transcribe
 from src.webvpn import WebVPNSession
 
 
+class LazyTranscriber:
+    """Load ASR models only when native captions are unavailable."""
+
+    def __init__(self):
+        self._transcriber: Transcriber | None = None
+
+    def get(self) -> Transcriber:
+        if self._transcriber is None:
+            print("    [Time] Loading ASR models...")
+            self._transcriber = Transcriber()
+        return self._transcriber
+
+
 def process_lecture(
     client: ICourseClient,
     db: Database,
-    transcriber: Transcriber,
+    transcriber: LazyTranscriber,
     summarizer: Summarizer,
     course_id: str,
     course_title: str,
@@ -49,6 +62,25 @@ def process_lecture(
         print(f"    Transcript exists ({len(existing['transcript'])} chars), skipping transcription.")
         transcript = existing["transcript"]
     else:
+        transcript = None
+        if config.USE_ICOURSE_CAPTIONS:
+            print(f"    [Time] Fetching iCourse captions at {time.strftime('%H:%M:%S')}")
+            try:
+                transcript = client.get_transcript(sub_id)
+            except Exception as e:
+                print(f"    [WARN] iCourse captions failed: {type(e).__name__}: {e}")
+                transcript = None
+            if transcript is None:
+                print("    iCourse captions unavailable; falling back to ASR.")
+            elif transcript.strip():
+                print(f"    [OK] iCourse captions: {len(transcript)} chars")
+                db.update_transcript(sub_id, transcript, source="icourse_caption")
+            else:
+                print("    iCourse captions empty; falling back to ASR.")
+        else:
+            print("    iCourse captions disabled; using ASR.")
+
+    if not has_transcript and not transcript:
         print(f"    [Time] Fetching video URL at {time.strftime('%H:%M:%S')}")
         video_url = client.get_video_url(course_id, sub_id)
         if not video_url:
@@ -59,13 +91,15 @@ def process_lecture(
         print(f"    [Time] Streaming audio at {time.strftime('%H:%M:%S')}")
         print(f"    [URL] {vpn_url[:100]}...")
 
+        asr = transcriber.get()
+
         max_attempts = 3
         for attempt in range(1, max_attempts + 1):
             try:
-                transcript = transcriber.transcribe_url(
+                transcript = asr.transcribe_url(
                     vpn_url, http_headers=http_headers,
                 )
-                db.update_transcript(sub_id, transcript)
+                db.update_transcript(sub_id, transcript, source="asr")
                 break
             except IncompleteAudioError as e:
                 print(f"    [WARN] Attempt {attempt}/{max_attempts}: {e}")
@@ -78,8 +112,8 @@ def process_lecture(
                 else:
                     print(f"    [FAIL] All {max_attempts} attempts got incomplete audio, using best result.")
                     # Use the partial transcript rather than failing entirely
-                    transcript = transcriber._last_transcript
-                    db.update_transcript(sub_id, transcript)
+                    transcript = asr._last_transcript
+                    db.update_transcript(sub_id, transcript, source="asr_partial")
             except NoAudioStreamError as e:
                 print(f"    [SKIP] Video-only (no audio stream): {e}")
                 db.update_error(sub_id, "transcribe", str(e))
@@ -160,7 +194,7 @@ def run():
     notion_recorded_sub_ids = db.get_notion_recorded_sub_ids()
     if notion_recorded_sub_ids:
         print(f"[Notion] Cached recorded lecture(s): {len(notion_recorded_sub_ids)}")
-    transcriber = Transcriber()
+    transcriber = LazyTranscriber()
     summarizer = Summarizer()
 
     vpn = login_with_retry()

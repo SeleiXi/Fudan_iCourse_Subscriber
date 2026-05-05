@@ -89,12 +89,15 @@ class Summarizer:
     """Course lecture summarizer using ModelScope OpenAI-compatible API."""
 
     def __init__(self):
-        if not config.DASHSCOPE_API_KEY:
-            raise ValueError("DASHSCOPE_API_KEY is not set")
-        self.client = OpenAI(
-            api_key=config.DASHSCOPE_API_KEY,
-            base_url=config.LLM_BASE_URL,
-        )
+        if not config.DASHSCOPE_API_KEY and not config.GEMINI_API_KEY:
+            raise ValueError("DASHSCOPE_API_KEY or GEMINI_API_KEY is required")
+
+        self.client = None
+        if config.DASHSCOPE_API_KEY:
+            self.client = OpenAI(
+                api_key=config.DASHSCOPE_API_KEY,
+                base_url=config.LLM_BASE_URL,
+            )
         self.models = list(config.LLM_MODELS)
 
         self._gemini_client = None
@@ -158,13 +161,14 @@ class Summarizer:
                     errors.append(f"gemini/{model}: {e}")
 
         # Fallback: ModelScope models
-        for model in self.models:
-            try:
-                result = self._call_llm(self.client, model, title, content)
-                return (result, model)
-            except Exception as e:
-                print(f"[Summarizer] {model} failed: {type(e).__name__}: {e}")
-                errors.append(f"{model}: {e}")
+        if self.client:
+            for model in self.models:
+                try:
+                    result = self._call_llm(self.client, model, title, content)
+                    return (result, model)
+                except Exception as e:
+                    print(f"[Summarizer] {model} failed: {type(e).__name__}: {e}")
+                    errors.append(f"{model}: {e}")
 
         raise RuntimeError(
             "All LLM models failed:\n" + "\n".join(errors)

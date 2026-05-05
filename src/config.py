@@ -65,6 +65,11 @@ SENSEVOICE_MODEL_DIR = os.environ.get(
     "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
 )
 SILERO_VAD_PATH = os.environ.get("SILERO_VAD_PATH", "silero_vad.onnx")
+USE_ICOURSE_CAPTIONS = _env_or_default("USE_ICOURSE_CAPTIONS", "1").lower() not in {
+    "0",
+    "false",
+    "no",
+}
 
 # 监控的课程 ID 列表
 COURSE_IDS = [

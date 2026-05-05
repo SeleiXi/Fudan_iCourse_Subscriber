@@ -63,6 +63,7 @@ class Database:
                 ("error_count", "INTEGER DEFAULT 0"),
                 ("error_stage", "TEXT"),
                 ("summary_model", "TEXT"),
+                ("transcript_source", "TEXT"),
             ]:
                 if col not in existing:
                     self.conn.execute(f"ALTER TABLE lectures ADD COLUMN {col} {typedef}")
@@ -109,12 +110,20 @@ class Database:
         rows = self.conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
 
-    def update_transcript(self, sub_id: str, transcript: str):
+    def update_transcript(
+        self, sub_id: str, transcript: str, source: str | None = None
+    ):
         with self.conn:
-            self.conn.execute(
-                "UPDATE lectures SET transcript = ? WHERE sub_id = ?",
-                (transcript, sub_id),
-            )
+            if source:
+                self.conn.execute(
+                    "UPDATE lectures SET transcript = ?, transcript_source = ? WHERE sub_id = ?",
+                    (transcript, source, sub_id),
+                )
+            else:
+                self.conn.execute(
+                    "UPDATE lectures SET transcript = ? WHERE sub_id = ?",
+                    (transcript, sub_id),
+                )
 
     def update_summary(self, sub_id: str, summary: str):
         with self.conn:
